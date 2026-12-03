@@ -1,0 +1,263 @@
+---
+title: "-04-calculate-heritability and selection based on parent-offspring data"
+subtitle: "Drenthe Pied Flycatcher Pedigree data, and trait data including fitness"
+author: "Christiaan Both"
+date: "2026-12-1"
+editor_options:
+  chunk_output_type: console
+execute:
+  output: false
+  warning: false
+  message: false
+---
+
+# First read the setup file for functions as reading your google sheet database. 
+
+```{r}
+# include the setup file 
+source(here::here("scripts","01-setup.R"))
+```
+
+# authenticate & read the Google sheets database
+This reads the flycatcher data from Drenthe from Google sheets
+
+```{r}
+gsheets_auth()  # you can put: email="c.both@rug.nl"
+
+data<-read_gsdb("https://docs.google.com/spreadsheets/d/13Ol1Q9yaT4JMfscpIljjFuEjAi8FpHuAWygV4xXX6DI")
+
+```
+
+```{r}
+
+#Task: male and winglenth -> filter for "fact_pfadult_id_year" in "data"
+#Select "male" (sex = 2) and remove the column "sex"
+#rename the new dataframe to "pfadult_male"
+pfadult_male <- data$fact_pfadult_id_year |>
+  filter(sex == 2) |>
+  select(-sex)
+
+View(pfadult_male)
+
+#Make Model with Individual_ID as Random effect
+
+male_winglength <- glmmTMB::glmmTMB(
+  winglength ~ +(1|individual_id), # individual_id is fitted as a random effect to account for repeated measurements within females
+  family = gaussian(link = "identity"),
+  data = pfadult_male
+)
+male_winglength
+summary(male_winglength)
+confint(male_winglength)
+
+# Extract variance components
+var_components <- as.data.frame(glmmTMB::VarCorr(male_winglength)$cond)
+print(var_components)
+names(var_components)
+
+# Random effect variance
+var_individual <- as.numeric(glmmTMB::VarCorr(male_winglength)$cond$individual_id[1, 1])
+
+# Residual variance
+var_residual <- sigma(male_winglength)^2
+
+# Calculate repeatability
+R_male_winglength <- var_individual / (var_individual + var_residual)
+R_male_winglength
+
+#str(data)
+#data$fact_biometry
+```
+
+```{r}
+#Including Year as a random effect
+
+male_wing_year <- glmmTMB::glmmTMB(
+  winglength ~ +(1|individual_id) + (1|year), 
+  family = gaussian(link = "identity"),
+  data = pfadult_male
+)
+male_wing_year
+summary(male_wing_year)
+confint(male_wing_year)
+
+#calculating repeatability of clutch size based on m6
+
+# Extract variance components
+var_components <- as.data.frame(glmmTMB::VarCorr(male_wing_year)$cond)
+print(var_components)
+names(var_components)
+
+# Random effect variance
+var_individual <- as.numeric(glmmTMB::VarCorr(male_wing_year)$cond$individual_id[1,1])
+var_year <- as.numeric(glmmTMB::VarCorr(male_wing_year)$cond$year[1,1])
+
+# Residual variance
+var_residual <- sigma(male_wing_year)^2
+
+# Calculate repeatability
+R_male_wing_year <- var_individual / (var_individual + var_year + var_residual)
+R_male_wing_year
+
+```
+
+```{r}
+#Sample size 
+n_obs_wing <- nrow(pfadult_male_wing)
+n_obs_wing
+#Number of individuals
+length(unique(pfadult_male_wing$individual_id))
+```
+
+```{r}
+#Heribatility Analasys
+#Adults filter for male
+pfadult_male <- data$fact_pfadult_id_year |>
+  filter(sex == 2)
+
+# Mean winglength per individual
+male_avg_wing <- pfadult_male |>
+  tidyr::drop_na(winglength) |> #remove NAs
+  group_by(individual_id) |> #group by individual_id
+  summarise(
+    winglength_avg = mean(winglength, na.rm = TRUE), #calculate the mean winglength per individual
+    .groups = "drop" #ungroup the data
+  )
+
+# Combine the pedigree data with the average winglength of the male offspring and the father
+paroff <- data$fact_pf_pedigree |> 
+  select(-mum_id) |> #remove the mother id, we only need the father id
+  left_join(male_avg_wing, join_by(child_id == individual_id)) |> #connect the average winglength of the male offspring to the pedigree data
+  rename(winglength_child = winglength_avg) |> #rename the column to winglength_child to make it clear that this is the winglength of the offspring
+  left_join(male_avg_wing, join_by(dad_id == individual_id)) |> # add the average winglength of the father to the pedigree data
+  rename(winglength_dad = winglength_avg) |> #rename the column to winglength_dad to make it clear that this is the winglength of the father
+  tidyr::drop_na(winglength_child, winglength_dad) #remove NAs, we only want to keep the data where we have both the winglength of the father and the offspring
+
+paroff
+
+# 3. Regression und Heritability (2 * slope)
+mod_h2 <- lm(winglength_child ~ winglength_dad, data = paroff) #calculate the regression of the winglength of the offspring on the winglength of the father, linearly, this is the slope of the regression line
+summary(mod_h2) 
+
+slope_h2 <- coef(mod_h2)[["winglength_dad"]] #extract the slope of the regression line, this is the heritability of the trait
+heritability <- 2 * slope_h2 #multiply the slope by 2 to get the heritability of the trait, because we only have the data of the father and not the mother, we have to multiply by 2 to get the heritability of the trait
+
+slope_h2
+heritability
+
+#Sample size
+nrow(paroff)
+```
+
+```{r}
+#new data frame - gropup by year - 
+seldif<-data$fact_pfadult_id_year |>
+  group_by(year) |>
+  summarise(
+    mean_winglength = mean(winglength, na.rm = TRUE),
+    sd_winglength = sd(winglength, na.rm = TRUE),
+    sum_recruit_fitness = sum(recruits*winglength, na.rm = TRUE),
+    sum_recruit = sum(recruits, na.rm = TRUE),
+    weighted_mean_winglength = sum_recruit_fitness / sum_recruit,
+    selection_differential = (weighted_mean_winglength - mean_winglength) / sd_winglength,
+    .groups = "drop"
+  )
+
+seldif
+
+#avaerage fitness
+mean(seldif$selection_differential, na.rm = TRUE)
+#result: Selection for winglength is (slightly) negative when considering recruits
+```
+
+```{r}
+#new data frame - gropup by year - 
+seldif_surv<-data$fact_pfadult_id_year |>
+  group_by(year) |>
+  summarise(
+    mean_winglength = mean(winglength, na.rm = TRUE),
+    sd_winglength = sd(winglength, na.rm = TRUE),
+    sum_survival_fitness = sum(survival*winglength, na.rm = TRUE),
+    sum_survival = sum(survival, na.rm = TRUE),
+    weighted_mean_winglength = sum_survival_fitness / sum_survival,
+    selection_differential = (weighted_mean_winglength - mean_winglength) / sd_winglength,
+    .groups = "drop"
+  )
+
+seldif_surv
+
+#avaerage fitness
+mean(seldif_surv$selection_differential, na.rm = TRUE)
+#result: Selection for winglength is (slightly) positive when considering survival
+
+
+```
+
+
+
+
+
+
+# Calculate the heritability for a trait. Here arrival date is done as the example.
+Connect data from the pedigree with that of the adult trait data, in the following steps
+
+```{r}
+## make a data frame of average arrival date per individual over all years that this individual was breeding
+## include sex of the individual in that dataframe. Call it id_arrival
+
+
+
+## Make a dataframe in which you connect the average arrival date of
+## fathers and all their male offspring, by connecting this to the pedigree
+## use id_arrival as data file for arrival dates of individuals (both father and son)
+## that the dataframe data$fact_pf_pedigree as starting point
+## since in the pedrigree there are several individual_id's (child, father, mother), you should join with "left_join(id_arrival, join_by(child_id==individual_id))"
+
+
+ 
+## The heritability can be calculated as the slope of the regression
+# of child phenotype to parent phenotype.
+# In case we use a single parent, the have to double the slope to come
+# to a value of heritability 
+
+
+
+
+
+
+```
+
+One potential problem with this heritability is that it is artificially high, because parents and offspring share more the same environment, than unrelated individuals
+This is e.g. the case because arrival date has been changing over the years, and hence fathers that bred in the early days, also had offspring from these early years
+We want to correct for this. I have this as an example that I will show in class.
+
+
+# Selection differential
+Now we also want to calculate the selection differential on the same trait.
+The selection differential can be calculated on the basis of any fitness measure.
+Here we do this for the number of recruits and for the adult survival (i.e. 0 for no survival, 1 for survival to the next year)
+Based on fact_pfadult_id_year, you make a new dataframe called seldif.
+For this you filter for the right sex, group by year, and calculate the average of the trait, the SD of the trait, the sum of the multiplication trait*fitness, and the sum of the fitness.
+The weighted mean for the trait is then: (trait*fitness)/sum of fitness.
+
+Now you can calculate for each year the selection differential as: (weighted mean(trait)- mean (trait))/(SD(trait))
+To arrive at the selection differential for the whole period, you average all these annual selection differentials.
+
+```{r}
+
+## make the dataframe: seldif with the right variables. These are annual values. Select also for the right sex.
+## Note that not all years have a fitness estimate (2025 and 2026 not yet)
+
+
+
+## Calculate and add the weighted mean and selection differential to the dataframe seldif
+
+
+
+## Calculate the overall selection differential over all years by averaging the annual means
+
+mean(seldif$seldifferential, na.rm=TRUE)
+
+
+
+```
