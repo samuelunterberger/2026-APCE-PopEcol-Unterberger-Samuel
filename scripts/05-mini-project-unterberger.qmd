@@ -1,0 +1,627 @@
+# 1. First read the setup file for functions as reading your google sheet database. 
+```{r}
+# include the setup file 
+source(here::here("scripts","01-setup.R"))
+```
+
+# 2. Authenticate & read the Google sheets database
+# This reads the caterpillar&tree data from Drenthe from Google sheets
+```{r}
+gsheets_auth()
+
+data_cat<-read_gsdb("https://docs.google.com/spreadsheets/d/1CMcTfRTuOd4h3bQwipNDYxSAb3xAS_VGk-3cm__uLtU/edit?gid=674918161#gid=674918161")
+
+```
+
+# Extract and explore the relevant data frames from the sheet
+```{r}
+# extract the relevant data frames from the sheet
+cat_raw     <- data_cat$fact_caterpillar
+wth_raw <- data_cat$fact_weather
+
+# filter the caterpillar data to keep only the relevant columns and remove rows with missing values
+cat_clean <- cat_raw |>
+  select(tree_id, year, peak_date, peak_biomass, budburst_date) |> # select relevant columns
+  drop_na(peak_date, peak_biomass, budburst_date) #remove NA values
+
+# filter the weather data to 22-Mar to 10-May (2007-2026) and calculate the average temperature per year
+wth_clean <- wth_raw |>
+  filter(
+    year >= 2007, year <= 2026, # filter for years 2007-2026 (optional step as the data will be filtert when joining with the caterpillar data)
+    (month == 3 & day >= 22) | (month == 4) | (month == 5 & day <= 10) # filter for dates between 22-Mar and 10-May as it was shown in the lecture that this is the relevant time window for the caterpillar peak.
+  ) |>
+  select(year, month, day, temp_avg, rain_duration, rain_mm) |> # select relevant columns
+  drop_na(temp_avg, rain_duration, rain_mm) |> # remove NA values
+  group_by(year) |> # group by year to calcualte the average temperature per year
+  summarise(
+    temp_avg = mean(temp_avg, na.rm = TRUE), # summarise the average temperature per year
+    rain_mm_sum = sum(rain_mm, na.rm = TRUE), # summarise the total rainfall per year in [mm]
+    rain_dur_sum = sum(rain_duration, na.rm = TRUE), # summarise the total rainfall duration per year in [h]
+    .groups = "drop" # ungroup the data after summarising
+  )
+
+```
+
+# 3. Join the caterpillar and weather data frames
+```{r}
+# Join the caterpillar and weather data frames by year
+dat_analysis <- cat_clean |> 
+  left_join(wth_clean, by = "year") |> #join the two data frames by year
+  arrange(tree_id, year) # arrange the data by tree_id and year for easier viewing
+
+# Control: Number of observations, trees and repetitions per tree (for the Methods)
+glimpse(dat_analysis)
+nrow(dat_analysis)
+n_distinct(dat_analysis$tree_id)
+
+# check the number of repetitions per tree and the number of trees with a certain number of repetitions
+dat_analysis |>
+  count(tree_id, name = "n_repeats") |>
+  count(n_repeats, name = "n_trees")
+```
+
+# Exploratory view: caterpillar peak_date and peak_biomass per tree across years (this was made with AI) - just to see the data visually
+```{r}
+# Exploratory view: caterpillar peak_date per tree across years
+dat_analysis |>
+  ggplot(aes(x = year, y = peak_date)) +
+  geom_line() +
+  geom_point() +
+  facet_wrap(~ tree_id) +
+  labs(
+    x = "Year",
+    y = "Peak date",
+    title = "Caterpillar peak date across years per tree"
+  ) +
+  theme_bw()
+
+# Exploratory view: caterpillar peak_biomass per tree across years
+dat_analysis |>
+  ggplot(aes(x = year, y = peak_biomass)) +
+  geom_line() +
+  geom_point() +
+  facet_wrap(~ tree_id) +
+  labs(
+    x = "Year",
+    y = "Peak biomass",
+    title = "Caterpillar peak biomass across years per tree"
+  ) +
+  theme_bw()
+```
+
+# Check for outliners (peak_date and peak_biomass)
+```{r}
+hist(dat_analysis$peak_date) # roughly symmetric distribution around ~45-50
+hist(dat_analysis$peak_biomass) # strongly right-skewed distribution near 0 with high peaks
+
+```
+
+# Mixed models for peak_date and peak_biomass with tree_id as random effect for repeated measurements per tree
+```{r}
+#Mixed model for peak_date
+mixmo_date <- glmmTMB::glmmTMB( #function from the glmmTMB package to fit a mixed model
+  peak_date ~ 1 + (1 | tree_id), # tree_id as random effect for repeated measurements per tree
+  #left side of the formula: response variable (peak_date), right side: fixed effects (intercept) and random effects (tree_id)
+  family = gaussian(link = "identity"), 
+  #I assume a normal distrubution for the response variable (peak_date) and use therefore a gaussian distribution with identity link function
+  #link function is the identity function, which means that the response variable is modeled directly without any transformation (log, logit, etc.)
+  # Residuals will be tested below
+  data = dat_analysis
+)
+
+mixmo_date
+summary(mixmo_date)
+confint(mixmo_date)
+
+#Mixed model for peak_biomass
+mixmo_biomass <- glmmTMB::glmmTMB(
+  peak_biomass ~ 1 + (1 | tree_id), # tree_id as random effect for repeated measurements per tree
+  family = gaussian(link = "identity"),
+  # Residuals will be tested below
+  data = dat_analysis
+)
+
+mixmo_biomass
+summary(mixmo_biomass)
+confint(mixmo_biomass)
+
+```
+
+# Check for residuals of the mixed model for peak_date and peak_biomass
+```{r}
+# Check for residuals for peak_date
+hist(residuals(mixmo_date))
+qqnorm(residuals(mixmo_date))
+qqline(residuals(mixmo_date))
+# Gaussian distribution fits the residuals of the mixed model for peak_date
+
+# Check for residuals for peak_biomass
+hist(residuals(mixmo_biomass))
+qqnorm(residuals(mixmo_biomass))
+qqline(residuals(mixmo_biomass))
+# Gaussion distrubution does not fit the residuals of the mixed model for peak_biomass, therefore the next step is to check, is a log transformation of the response variable is needed.
+
+```
+
+# Check for Log transformation of the response variable peak_biomass
+```{r}
+# Test log-transformed peak_biomass to check if residuals become normal
+mixmo_biomass_log <- glmmTMB::glmmTMB(
+  log1p(peak_biomass) ~ 1 + (1 | tree_id),
+  # log1p(x) calculates ln(1+x) which is a log transformation that can handle 0 values in the response variable
+  family = gaussian(link = "identity"),
+  data = dat_analysis
+)
+
+hist(residuals(mixmo_biomass_log))
+qqnorm(residuals(mixmo_biomass_log))
+qqline(residuals(mixmo_biomass_log))
+
+#Yes, the log transformation of the response variable peak_biomass leads to normal residuals, therefore the log transformation will be used in the final model for peak_biomass.
+
+# New Mixed model for peak_biomass
+mixmo_biomass_log <- glmmTMB::glmmTMB(
+  log1p(peak_biomass) ~ 1 + (1 | tree_id), # tree_id as random effect for repeated measurements per tree
+  family = gaussian(link = "identity"),
+  # Residuals are checked below (log1p chosen due to strong right-skew in raw biomass residuals)
+  data = dat_analysis
+)
+
+mixmo_biomass_log
+summary(mixmo_biomass_log)
+confint(mixmo_biomass_log)
+
+```
+
+# Calculating repeatability for peak_date and log1p(peak_biomass)
+```{r}
+# Extract variance components for mixmo_date
+var_comp_date <- as.data.frame(glmmTMB::VarCorr(mixmo_date)$cond) #extract the variance components of the mixed model for peak_date and convert it to a data frame
+print(var_comp_date)
+names(var_comp_date)
+
+# Random effect variance between trees(among-tree variance in intercept)
+var_tree_date <- as.numeric(glmmTMB::VarCorr(mixmo_date)$cond$tree_id[1, 1])
+
+# Residual variance (sigma^2): variance within trees not captured by the tree_id random intercept
+var_residual_date <- sigma(mixmo_date)^2
+var_residual_date <- sigma(mixmo_date)^2
+
+# Calculate repeatability (proportion of total variance explained by differences among trees)
+# Calculates the amount of variance (tree_id) of the total variance (tree_id + residuals) in the response variable (peak_date) 
+R_mixmo_date <- var_tree_date / (var_tree_date + var_residual_date)
+R_mixmo_date
+# Result peak_date: R is practically 0 (~1.62e-09) because among-tree variance (~1.15e-07) is near zero compared to residual variance (~70.84).
+# Meaning: Without additional predictors (e.g. temperature), trees have virtually the same average peak_date and repeatability is negligible.
+
+# Extract variance components for mixmo_biomass_log
+var_comp_biomass <- as.data.frame(glmmTMB::VarCorr(mixmo_biomass_log)$cond)
+print(var_comp_biomass)
+names(var_comp_biomass)
+
+# Random effect variance
+var_tree_biomass <- as.numeric(glmmTMB::VarCorr(mixmo_biomass_log)$cond$tree_id[1, 1])
+
+# Residual variance
+var_residual_biomass <- sigma(mixmo_biomass_log)^2
+
+# Calculate repeatability
+R_mixmo_biomass <- var_tree_biomass / (var_tree_biomass + var_residual_biomass)
+R_mixmo_biomass
+# Result log1p(peak_biomass): R is ~0.067 (~6.7%), with among-tree variance ~0.090.
+# Meaning: About 6.7% of total variance on the log1p scale is consistent across trees, while most variation occurs within trees / across years.
+
+```
+
+# adding the fixed effect of the average temperature (temp_avg) to the mixed models for peak_date and Log1p(peak_biomass)
+```{r}
+# Adding a fixed effect (temp_avg) for peak_date
+mixmo_date_temp <- glmmTMB::glmmTMB(
+  peak_date ~ temp_avg + (1 | tree_id),
+  # tree_id is fitted as a random effect to account for repeated measurements per tree
+  family = gaussian(link = "identity"),
+  data = dat_analysis
+)
+
+mixmo_date_temp
+summary(mixmo_date_temp)
+confint(mixmo_date_temp)
+
+# Calculating adjusted repeatability based on mixmo_date_temp
+var_comp_date_temp <- as.data.frame(glmmTMB::VarCorr(mixmo_date_temp)$cond)
+print(var_comp_date_temp)
+names(var_comp_date_temp)
+
+# Random effect variance among trees (after accounting for temp_avg)
+var_tree_date_temp <- as.numeric(glmmTMB::VarCorr(mixmo_date_temp)$cond$tree_id[1, 1])
+
+# Residual variance (sigma^2) not explained by temp_avg and tree_id random intercept
+var_residual_date_temp <- sigma(mixmo_date_temp)^2
+
+# Calculate adjusted repeatability
+R_mixmo_date_temp <- var_tree_date_temp / (var_tree_date_temp + var_residual_date_temp)
+R_mixmo_date_temp
+
+# Result peak_date + temp_avg: temp_avg has a strong negative effect (~ -5.54 days/°C, p < 2e-16), shifting peak_date earlier in warmer conditions, and residual variance drops substantially (to ~22.60).
+# Meaning: Adjusted repeatability (R_mixmo_date_temp ~ 0.0049, ~0.5%) increases slightly from near zero but remains very low, so average peak_date still differs little across trees after accounting for temp_avg.
+
+# Adding a fixed effect (temp_avg) for log1p(peak_biomass)
+mixmo_biomass_log_temp <- glmmTMB::glmmTMB(
+  log1p(peak_biomass) ~ temp_avg + (1 | tree_id),
+  family = gaussian(link = "identity"),
+  data = dat_analysis
+)
+
+mixmo_biomass_log_temp
+summary(mixmo_biomass_log_temp)
+confint(mixmo_biomass_log_temp)
+
+# Calculating adjusted repeatability based on mixmo_biomass_log_temp
+var_comp_biomass_temp <- as.data.frame(glmmTMB::VarCorr(mixmo_biomass_log_temp)$cond)
+print(var_comp_biomass_temp)
+names(var_comp_biomass_temp)
+
+# Random effect variance among trees on log1p scale (after accounting for temp_avg)
+var_tree_biomass_temp <- as.numeric(glmmTMB::VarCorr(mixmo_biomass_log_temp)$cond$tree_id[1, 1])
+
+# Residual variance (sigma^2) on log1p scale not explained by temp_avg and tree_id random intercept
+var_residual_biomass_temp <- sigma(mixmo_biomass_log_temp)^2
+
+# Calculate adjusted repeatability on log1p scale
+R_mixmo_biomass_temp <- var_tree_biomass_temp / (var_tree_biomass_temp + var_residual_biomass_temp)
+R_mixmo_biomass_temp
+
+# Result log1p(peak_biomass) + temp_avg: temp_avg has a positive effect (~ +0.185 on log1p scale, p = 0.00177).
+# Meaning: Adjusted repeatability (R_mixmo_biomass_temp ~ 0.0674, ~6.7%) stays virtually unchanged compared to the intercept-only model, showing consistent among-tree differences (~6.7%) even after accounting for temp_avg.
+
+```
+
+# Testing which fixed effect (temp_avg, rain_mm_sum, rain_dur_sum) has the strongest effect on peak_date and log1p(peak_biomass) or if the combination of the three fixed effects has a stronger effect on peak_date and log1p(peak_biomass) than the single fixed effects. This will be done by comparing the AICc values of the models with different fixed effects. (with AI help)
+```{r}
+# Compare single fixed effects and their combination using AIC for peak_date
+m_date_temp <- glmmTMB::glmmTMB(
+  peak_date ~ temp_avg + (1 | tree_id),
+  family = gaussian(link = "identity"),
+  data = dat_analysis
+)
+
+m_date_rain_mm <- glmmTMB::glmmTMB(
+  peak_date ~ rain_mm_sum + (1 | tree_id),
+  family = gaussian(link = "identity"),
+  data = dat_analysis
+)
+
+m_date_rain_dur <- glmmTMB::glmmTMB(
+  peak_date ~ rain_dur_sum + (1 | tree_id),
+  family = gaussian(link = "identity"),
+  data = dat_analysis
+)
+
+m_date_all <- glmmTMB::glmmTMB(
+  peak_date ~ temp_avg + rain_mm_sum + rain_dur_sum + (1 | tree_id),
+  family = gaussian(link = "identity"),
+  data = dat_analysis
+)
+
+AIC(m_date_temp, m_date_rain_mm, m_date_rain_dur, m_date_all)
+
+
+# Compare single fixed effects and their combination using AIC for log1p(peak_biomass)
+m_bio_temp <- glmmTMB::glmmTMB(
+  log1p(peak_biomass) ~ temp_avg + (1 | tree_id),
+  family = gaussian(link = "identity"),
+  data = dat_analysis
+)
+
+m_bio_rain_mm <- glmmTMB::glmmTMB(
+  log1p(peak_biomass) ~ rain_mm_sum + (1 | tree_id),
+  family = gaussian(link = "identity"),
+  data = dat_analysis
+)
+
+m_bio_rain_dur <- glmmTMB::glmmTMB(
+  log1p(peak_biomass) ~ rain_dur_sum + (1 | tree_id),
+  family = gaussian(link = "identity"),
+  data = dat_analysis
+)
+
+m_bio_all <- glmmTMB::glmmTMB(
+  log1p(peak_biomass) ~ temp_avg + rain_mm_sum + rain_dur_sum + (1 | tree_id),
+  family = gaussian(link = "identity"),
+  data = dat_analysis
+)
+
+AIC(m_bio_temp, m_bio_rain_mm, m_bio_rain_dur, m_bio_all)
+
+#Although the combined model including all weather variables achieves a lower AIC, I focus on temp_avg as a single predictor to keep the model parsimonious, avoid multicollinearity and convergence issues (especially when extending to random slopes across 12 trees), and maintain a clear, interpretable ecological question.
+```
+
+# Random-slope model for peak_date with temp_avg:
+# Purpose: Tests whether individual trees (tree_id) differ in their phenotypic plasticity
+```{r}
+# Random-slope model for peak_date with temp_avg:
+# Purpose: Tests whether individual trees (tree_id) differ in their phenotypic plasticity
+# (i.e. different temperature slopes), not just in their average peak_date (random intercepts).
+# (1 + temp_avg | tree_id) estimates both tree-specific intercepts and tree-specific
+# slopes for temp_avg, plus their correlation.
+
+mixmo_date_slope <- glmmTMB::glmmTMB(
+  peak_date ~ temp_avg + (1 + temp_avg | tree_id),
+  family = gaussian(link = "identity"),
+  data = dat_analysis
+)
+
+summary(mixmo_date_slope)
+confint(mixmo_date_slope)
+
+# Compare random-intercept (no individual plasticity) vs. random-slope model:
+# Purpose: Checks whether allowing tree-specific temperature slopes improves model fit
+# enough to justify the extra parameters.
+AIC(mixmo_date_temp, mixmo_date_slope)
+anova(mixmo_date_temp, mixmo_date_slope)
+
+# Inspect tree-level deviations (ranef) and full tree-specific intercepts/slopes (coef):
+# Purpose: Shows how much each of the 12 trees deviates from the average slope and what
+# each tree's overall reaction to temp_avg looks like.
+glmmTMB::ranef(mixmo_date_slope)$cond$tree_id
+coef(mixmo_date_slope)$cond$tree_id
+```
+
+# Random-slope model for log1p(peak_biomass) with temp_avg:
+# Purpose: Tests whether trees vary in how strongly their caterpillar peak biomass responds
+```{r}
+# Random-slope model for log1p(peak_biomass) with temp_avg:
+# Purpose: Tests whether trees vary in how strongly their caterpillar peak biomass responds
+# to average temperature (individual plasticity), beyond differences in baseline biomass.
+mixmo_biomass_log_slope <- glmmTMB::glmmTMB(
+  log1p(peak_biomass) ~ temp_avg + (1 + temp_avg | tree_id),
+  family = gaussian(link = "identity"),
+  data = dat_analysis
+)
+
+summary(mixmo_biomass_log_slope)
+confint(mixmo_biomass_log_slope)
+
+# Compare random-intercept vs. random-slope model for biomass:
+# Purpose: Evaluates whether adding individual temperature slopes improves fit over
+# a shared temperature slope across all trees.
+AIC(mixmo_biomass_log_temp, mixmo_biomass_log_slope)
+anova(mixmo_biomass_log_temp, mixmo_biomass_log_slope)
+
+# Inspect tree-specific deviations and full slopes for biomass:
+# Purpose: Identifies whether individual trees show steeper or shallower temperature
+# responses for peak biomass.
+glmmTMB::ranef(mixmo_biomass_log_slope)$cond$tree_id
+coef(mixmo_biomass_log_slope)$cond$tree_id
+```
+
+# Within-subject centering of temp_avg per tree (tree_id)
+```{r}
+# Within-subject centering of temp_avg per tree (tree_id):
+# Purpose: Separates within-tree plasticity (temp_within: annual deviations from a tree's
+# own mean temperature) from between-tree differences (temp_between: each tree's mean
+# temperature across years) so we can compare individual vs. population-level responses.
+dat_centering <- dat_analysis |>
+  dplyr::group_by(tree_id) |>
+  dplyr::mutate(
+    temp_between = mean(temp_avg, na.rm = TRUE),
+    temp_within  = temp_avg - temp_between
+  ) |>
+  dplyr::ungroup()
+
+# 1. Model for peak_date with within- and between-tree temperature effects
+m_date_wb <- glmmTMB::glmmTMB(
+  peak_date ~ temp_within + temp_between + (1 | tree_id),
+  family = gaussian(link = "identity"),
+  data = dat_centering
+)
+
+summary(m_date_wb)
+confint(m_date_wb)
+
+# 2. Model for log1p(peak_biomass) with within- and between-tree temperature effects
+m_bio_wb <- glmmTMB::glmmTMB(
+  log1p(peak_biomass) ~ temp_within + temp_between + (1 | tree_id),
+  family = gaussian(link = "identity"),
+  data = dat_centering
+)
+
+summary(m_bio_wb)
+confint(m_bio_wb)
+```
+
+# Mixed models for within- vs. between-tree temperature effects (and random slopes for individual plasticity)
+
+```{r}
+# Mixed model for peak_date with within- and between-tree temperature effects and random slope for temp_within
+mixmo_date_temp <- glmmTMB::glmmTMB(
+  peak_date ~ temp_within + temp_between + (1 + temp_within | tree_id),
+  family = gaussian(link = "identity"),
+  data = dat_analysis
+)
+
+summary(mixmo_date_temp)
+confint(mixmo_date_temp)
+
+# Mixed model for log1p(peak_biomass) with within- and between-tree temperature effects and random slope for temp_within
+mixmo_biomass_temp <- glmmTMB::glmmTMB(
+  log1p(peak_biomass) ~ temp_within + temp_between + (1 + temp_within | tree_id),
+  family = gaussian(link = "identity"),
+  data = dat_analysis
+)
+
+summary(mixmo_biomass_temp)
+confint(mixmo_biomass_temp)
+
+```
+
+# Visualising within- vs. between-tree temperature effects (oriented on script 03)
+```{r}
+library(data.table)
+library(ggeffects)
+
+# Calculate annual mean temperature and mean peak_date across trees
+data_Y_date <- dat_analysis |>
+  dplyr::group_by(year) |>
+  dplyr::summarise(
+    avg_temp_year = mean(temp_avg, na.rm = TRUE),
+    avg_peak_date_year = mean(peak_date, na.rm = TRUE),
+    peak_date_sd = sd(peak_date, na.rm = TRUE),
+    n_obs = sum(!is.na(peak_date)),
+    peak_date_se = peak_date_sd / sqrt(n_obs),
+    .groups = "drop"
+  )
+
+# Calculate predicted values for between-tree and within-tree temperature effects on peak_date
+pred_between_date <- as.data.table(ggpredict(mixmo_date_temp, terms = "temp_between"))
+setnames(pred_between_date, "x", "temp_between_val")
+
+pred_within_date <- as.data.table(ggpredict(mixmo_date_temp, terms = "temp_within"))
+setnames(pred_within_date, "x", "temp_within_val")
+
+# Scale within-tree temperature deviations to the midrange of annual temperatures (as in script 03)
+temp_midrange <- mean(c(min(data_Y_date$avg_temp_year), max(data_Y_date$avg_temp_year)))
+pred_within_date$temp_within_scaled <- pred_within_date$temp_within_val + temp_midrange
+
+linewidth_between <- 0.9
+linewidth_within <- 1.4
+
+# Plot within- vs. between-tree temperature effect for peak_date
+fig_centering_date <- ggplot() +
+  geom_point(
+    data = data_Y_date,
+    aes(x = avg_temp_year, y = avg_peak_date_year),
+    alpha = 0.5, colour = "dodgerblue4", size = 4
+  ) +
+  geom_ribbon(
+    data = pred_between_date,
+    aes(x = temp_between_val, ymin = conf.low, ymax = conf.high),
+    alpha = 0.2
+  ) +
+  geom_line(
+    data = pred_between_date,
+    aes(x = temp_between_val, y = predicted),
+    lwd = linewidth_between, colour = "dodgerblue4", linetype = 5
+  ) +
+  geom_ribbon(
+    data = pred_within_date,
+    aes(x = temp_within_scaled, ymin = conf.low, ymax = conf.high),
+    alpha = 0.2
+  ) +
+  geom_line(
+    data = pred_within_date,
+    aes(x = temp_within_scaled, y = predicted),
+    lwd = linewidth_within, colour = "dodgerblue3"
+  ) +
+  labs(
+    x = "Spring temperature (°C, 22 Mar – 10 May)",
+    y = "Caterpillar peak date"
+  ) +
+  theme_classic(base_size = 13)
+
+print(fig_centering_date)
+
+```
+
+# Visualising within- vs. between-tree temperature effects for log1p(peak_biomass)
+```{r}
+# Visualising within- vs. between-tree temperature effects for log1p(peak_biomass) (oriented on script 03)
+```{r}
+library(data.table)
+library(ggeffects)
+
+# Calculate annual mean temperature and mean log1p(peak_biomass) across trees
+data_Y_biomass <- dat_analysis |>
+  dplyr::group_by(year) |>
+  dplyr::summarise(
+    avg_temp_year = mean(temp_avg, na.rm = TRUE),
+    avg_biomass_log_year = mean(log1p(peak_biomass), na.rm = TRUE),
+    biomass_log_sd = sd(log1p(peak_biomass), na.rm = TRUE),
+    n_obs = sum(!is.na(peak_biomass)),
+    biomass_log_se = biomass_log_sd / sqrt(n_obs),
+    .groups = "drop"
+  )
+
+# Calculate predicted values for between-tree and within-tree temperature effects on log1p(peak_biomass)
+pred_between_biomass <- as.data.table(ggpredict(mixmo_biomass_temp, terms = "temp_between"))
+setnames(pred_between_biomass, "x", "temp_between_val")
+
+pred_within_biomass <- as.data.table(ggpredict(mixmo_biomass_temp, terms = "temp_within"))
+setnames(pred_within_biomass, "x", "temp_within_val")
+
+# Scale within-tree temperature deviations to the midrange of annual temperatures (as in script 03)
+temp_midrange_biomass <- mean(c(min(data_Y_biomass$avg_temp_year), max(data_Y_biomass$avg_temp_year)))
+pred_within_biomass$temp_within_scaled <- pred_within_biomass$temp_within_val + temp_midrange_biomass
+
+linewidth_between <- 0.9
+linewidth_within <- 1.4
+
+# Plot within- vs. between-tree temperature effect for log1p(peak_biomass)
+fig_centering_biomass <- ggplot() +
+  geom_point(
+    data = data_Y_biomass,
+    aes(x = avg_temp_year, y = avg_biomass_log_year),
+    alpha = 0.5, colour = "dodgerblue4", size = 4
+  ) +
+  geom_ribbon(
+    data = pred_between_biomass,
+    aes(x = temp_between_val, ymin = conf.low, ymax = conf.high),
+    alpha = 0.2
+  ) +
+  geom_line(
+    data = pred_between_biomass,
+    aes(x = temp_between_val, y = predicted),
+    lwd = linewidth_between, colour = "dodgerblue4", linetype = 5
+  ) +
+  geom_ribbon(
+    data = pred_within_biomass,
+    aes(x = temp_within_scaled, ymin = conf.low, ymax = conf.high),
+    alpha = 0.2
+  ) +
+  geom_line(
+    data = pred_within_biomass,
+    aes(x = temp_within_scaled, y = predicted),
+    lwd = linewidth_within, colour = "dodgerblue3"
+  ) +
+  labs(
+    x = "Spring temperature (°C, 22 Mar – 10 May)",
+    y = "Caterpillar peak biomass (log(1 + x))"
+  ) +
+  theme_classic(base_size = 13)
+
+print(fig_centering_biomass)
+```
+
+# Visualising individual reaction norms (plasticity) for peak_date across trees
+```{r}
+# Extract predicted values per tree across observed temp_within for individual reaction norms
+pred_ind_date <- as.data.table(ggpredict(mixmo_date_temp, terms = c("temp_within", "tree_id"), type = "random"))
+
+fig_plasticity_date <- ggplot(pred_ind_date, aes(x = x, y = predicted, group = group)) +
+  geom_line(alpha = 0.6, linewidth = 0.7, colour = "dodgerblue3") +
+  labs(
+    x = "Within-tree temperature deviation (°C)",
+    y = "Predicted caterpillar peak date"
+  ) +
+  theme_classic(base_size = 13)
+
+print(fig_plasticity_date)
+
+```
+
+# Visualising individual reaction norms (plasticity) for log1p(peak_biomass) across trees
+```{r}
+# Extract predicted values per tree across observed temp_within for individual reaction norms
+pred_ind_biomass <- as.data.table(ggpredict(mixmo_biomass_temp, terms = c("temp_within", "tree_id"), type = "random"))
+
+fig_plasticity_biomass <- ggplot(pred_ind_biomass, aes(x = x, y = predicted, group = group)) +
+  geom_line(alpha = 0.6, linewidth = 0.7, colour = "dodgerblue3") +
+  labs(
+    x = "Within-tree temperature deviation (°C)",
+    y = "Predicted caterpillar peak biomass (log(1 + x))"
+  ) +
+  theme_classic(base_size = 13)
+
+print(fig_plasticity_biomass)
+
+```
