@@ -133,7 +133,6 @@ confint(m4)
 ```
 
 # calculating repeatability of clutch size based on m4
-
 ```{r}
 # Extract variance components
 var_components <- as.data.frame(glmmTMB::VarCorr(m4)$cond)
@@ -179,6 +178,7 @@ var_residual <- sigma(m5)^2
 R_m5 <- var_individual / (var_individual + var_residual)
 R_m5
 ```
+
 # adding a random effect
 ```{r}
 m6 <- glmmTMB::glmmTMB(
@@ -209,8 +209,6 @@ R_m6
 ```
 
 # step 5 within subject centering
-
-
 ```{r}
 
 # Center annual density per individual
@@ -336,3 +334,4 @@ print(FigureCentring)
 
 
 ```
+

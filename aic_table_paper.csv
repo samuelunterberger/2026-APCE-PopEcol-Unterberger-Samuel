@@ -1,0 +1,17 @@
+"Response";"Fixed effects";"Random effects";"df";"AIC";"Delta AIC"
+"peak_date";"temp_avg + rain_mm_sum + rain_dur_sum + budburst_date";"(1 | tree_id)";7;1254,91;0
+"peak_date";"temp_avg + budburst_date";"(1 | tree_id)";5;1270,39;15,48
+"peak_date";"temp_avg + rain_mm_sum + rain_dur_sum";"(1 | tree_id)";6;1284,65;29,74
+"peak_date";"temp_avg";"(1 | tree_id)";4;1307,39;52,48
+"peak_date";"rain_mm_sum + rain_dur_sum + budburst_date";"(1 | tree_id)";6;1358,99;104,08
+"peak_date";"budburst_date";"(1 | tree_id)";4;1360,46;105,55
+"peak_date";"rain_mm_sum";"(1 | tree_id)";4;1544,71;289,8
+"peak_date";"rain_dur_sum";"(1 | tree_id)";4;1546,43;291,52
+"log1p(peak_biomass)";"temp_avg + rain_mm_sum + rain_dur_sum + budburst_date";"(1 | tree_id)";7;629,97;0
+"log1p(peak_biomass)";"rain_mm_sum + rain_dur_sum + budburst_date";"(1 | tree_id)";6;630,28;0,31
+"log1p(peak_biomass)";"temp_avg + rain_mm_sum + rain_dur_sum";"(1 | tree_id)";6;650,46;20,49
+"log1p(peak_biomass)";"budburst_date";"(1 | tree_id)";4;657,74;27,77
+"log1p(peak_biomass)";"temp_avg + budburst_date";"(1 | tree_id)";5;658,1;28,13
+"log1p(peak_biomass)";"temp_avg";"(1 | tree_id)";4;675,72;45,75
+"log1p(peak_biomass)";"rain_mm_sum";"(1 | tree_id)";4;678,81;48,84
+"log1p(peak_biomass)";"rain_dur_sum";"(1 | tree_id)";4;685,26;55,29
